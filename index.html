@@ -101,7 +101,8 @@ form.custom label{font-size:13px;color:var(--dim)}
 .go{height:44px;padding:0 16px;border-radius:10px;border:0;background:var(--sel);color:#111;font-weight:700}
 .msg{font-size:13px;color:#ff9f95;min-height:1em}
 .ext{font-size:13px;color:var(--dim)}
-.ext a{color:var(--ink)}
+.ext a,.lnk{color:var(--ink)}
+.lnk{background:none;border:0;padding:10px 0;text-decoration:underline;font-size:13px}
 .hint{margin:14px;color:var(--dim);font-size:13px;text-align:center}
 @media(max-width:600px){.hint{display:none}}
 </style>
@@ -178,6 +179,24 @@ function makeTile(i){
   });
   return t;
 }
+/* one stream starts at a time, so they don't all fight for bandwidth at once */
+let queue=[],qt=null;
+function load(t){
+  t.classList.remove('err');t._ct=t._dur=t._live=null;
+  t.querySelector('iframe').src='about:blank';
+  queue=queue.filter(x=>x!==t);queue.push(t);pump();
+}
+function pump(){
+  if(qt||!queue.length)return;
+  const t=queue.shift();
+  if(t.isConnected)t.querySelector('iframe').src=src(st.slots[+t.dataset.i]);
+  qt=setTimeout(()=>{qt=null;pump()},1200);
+}
+function catchUp(t){
+  const live=t._live!=null?t._live:!!st.slots[+t.dataset.i].c;
+  if(!live||t._dur==null||t._ct==null)return;
+  if(t._dur-t._ct>12){t._seek=Date.now();cmd(t,'seekTo',[t._dur+60,true])}
+}
 function render(){
   const n=st.count;
   while(wall.children.length>n){const t=wall.lastElementChild;t.querySelector('iframe').src='about:blank';t.remove()}
@@ -185,7 +204,7 @@ function render(){
   if(active>=n)active=-1;
   [...wall.children].forEach((t,i)=>{
     const s=st.slots[i];t.dataset.i=i;
-    if(t.dataset.key!==keyOf(s)){t.dataset.key=keyOf(s);t.classList.remove('err');t.querySelector('iframe').src=src(s)}
+    if(t.dataset.key!==keyOf(s)){t.dataset.key=keyOf(s);load(t)}
     t.querySelector('iframe').title=s.n;
     t.querySelector('.code').textContent=s.k||'YT';
     t.querySelector('.nm').textContent=s.n;
@@ -211,7 +230,7 @@ function layout(){
 function select(i){
   active=(i===active)?-1:i;
   [...wall.children].forEach((t,j)=>{
-    if(j===active){cmd(t,'unMute');cmd(t,'setVolume',[100]);cmd(t,'playVideo')}
+    if(j===active){cmd(t,'unMute');cmd(t,'setVolume',[100]);cmd(t,'playVideo');catchUp(t)}
     else cmd(t,'mute');
   });
   render();
@@ -219,7 +238,8 @@ function select(i){
 function openSheet(i){
   editing=i;const cur=st.slots[i];
   $('#shT').textContent='Οθόνη '+(i+1)+' · διάλεξε κανάλι';
-  $('#ext').innerHTML='Τώρα: <b>'+esc(cur.n)+'</b> · <a href="'+esc(watchUrl(cur))+'" target="_blank" rel="noopener">άνοιγμα στο YouTube</a>';
+  $('#ext').innerHTML='Τώρα: <b>'+esc(cur.n)+'</b> · <a href="'+esc(watchUrl(cur))+'" target="_blank" rel="noopener">άνοιγμα στο YouTube</a> · <button class="lnk" id="rl">ξαναφόρτωσέ το</button>';
+  $('#rl').addEventListener('click',()=>{const t=wall.children[editing];closeSheet();if(t)load(t)});
   $('#q').value='';renderCat('');
   $('#cu').value='';$('#cn').value='';$('#cm').textContent='';
   $('#scrim').hidden=false;
@@ -246,7 +266,15 @@ addEventListener('message',e=>{
   const t=[...wall.children].find(t=>t.querySelector('iframe').contentWindow===e.source);
   if(!t)return;
   if(d.event==='onError')t.classList.add('err');
-  else if(d.event==='infoDelivery'&&d.info&&d.info.playerState===1)t.classList.remove('err');
+  else if(d.event==='infoDelivery'&&d.info){
+    const f=d.info;
+    if(f.playerState===1)t.classList.remove('err');
+    if(f.videoData&&typeof f.videoData.isLive==='boolean')t._live=f.videoData.isLive;
+    if(typeof f.currentTime==='number')t._ct=f.currentTime;
+    if(typeof f.duration==='number'&&f.duration>0)t._dur=f.duration;
+    /* the stream you listen to stays at the live edge if it drifts behind after buffering */
+    if(+t.dataset.i===active&&t._dur-t._ct>30&&Date.now()-(t._seek||0)>20000)catchUp(t);
+  }
 });
 function closeSheet(){$('#scrim').hidden=true;editing=-1}
 function place(s){
